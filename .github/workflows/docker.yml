@@ -1,24 +1,26 @@
 name: Build and Push
 
+# There is no scheduled build: the image is FROM scratch, so it only
+# changes when the Go toolchain, the Go modules or the code change.
+# golang:alpine is pinned by digest and Renovate updates it and go.mod,
+# so each of those changes arrives as a pull request or push that
+# builds here. Run the workflow by hand to rebuild anyway.
+
 on:
   push:
     branches: ["**"]
   pull_request:
-  schedule:
-    - cron: '0 10 * * 0'
   workflow_dispatch:
 
 jobs:
+  # Pushes to Renovate's branches don't publish a branch image; the
+  # pull request run still builds the image without pushing it.
   build:
+    if: >-
+      !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/renovate/'))
     uses: jchonig/workflows/.github/workflows/docker-build.yml@main
     with:
       image_name: tempest_influx
     secrets:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-
-  keepalive:
-    if: github.event_name == 'schedule'
-    uses: jchonig/workflows/.github/workflows/keepalive.yml@main
-    permissions:
-      actions: write
