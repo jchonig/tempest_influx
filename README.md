@@ -88,7 +88,8 @@ There are three ways to pass configuration information:
   changes when the Go toolchain, the Go modules or the code change, and
   each of those arrives as a commit. Run the Build and Push workflow by
   hand to rebuild anyway.
-- A daily scan runs [Trivy](https://trivy.dev) on the published image,
+- A scan runs [Trivy](https://trivy.dev) daily, and after each build
+  from `main`, on the published image,
   which covers the Go binary's modules and standard library version,
   and reports fixable HIGH and CRITICAL vulnerabilities in the
   repository's Security tab. The scan fails while any are found.
