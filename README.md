@@ -27,6 +27,9 @@ The format of the UDP broadcasts is described in the
 The reports of interest are the `obs_st` message which has full
 weather data and the `rapid_wind` has instantaneous Wind data.
 The later is generated every few seconds and the former once a minute.
+Readings the hub reports as `null`, such as from a failed sensor, are
+left out of the data point instead of being sent as 0. Malformed
+reports are logged and skipped.
 
 ## Configuration
 
@@ -89,6 +92,14 @@ There are three ways to pass configuration information:
   which covers the Go binary's modules and standard library version,
   and reports fixable HIGH and CRITICAL vulnerabilities in the
   repository's Security tab. The scan fails while any are found.
+
+## Development
+
+`make test` checks formatting, runs `go vet`, and runs the unit tests in
+the same `golang:alpine` image the `Dockerfile` builds with. CI runs it
+on every push and pull request, and only builds the image when it
+passes. `make run` builds and runs the program on the host with the
+configuration in `config/`.
 
 ## Examples
 

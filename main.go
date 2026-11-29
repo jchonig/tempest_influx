@@ -7,14 +7,21 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 )
 
 var opts *Config
 
-func packet(url *url.URL, addr *net.UDPAddr, b []byte, n int) {
+// Shared by all sends, with a timeout so a stalled InfluxDB doesn't
+// leave sends waiting forever.
+var httpClient = &http.Client{Timeout: 10 * time.Second}
+
+// packet converts one UDP broadcast and posts it to base, which isn't
+// modified: packets are handled concurrently.
+func packet(base *url.URL, addr *net.UDPAddr, b []byte, n int) {
 	m, err := tempest(addr, b, n)
 	if err != nil {
-		log.Printf("%v:", err)
+		log.Printf("%v", err)
 		return
 	}
 	if m.Timestamp == 0 {
@@ -29,14 +36,14 @@ func packet(url *url.URL, addr *net.UDPAddr, b []byte, n int) {
 		log.Printf("POST %s", line)
 	}
 
+	target := *base
 	if m.Bucket != "" {
-		// Set query artuments
-		query := url.Query()
+		query := target.Query()
 		query.Set("bucket", m.Bucket)
-		url.RawQuery = query.Encode()
+		target.RawQuery = query.Encode()
 	}
 
-	request, err := http.NewRequest("POST", url.String(), strings.NewReader(line))
+	request, err := http.NewRequest("POST", target.String(), strings.NewReader(line))
 	if err != nil {
 		log.Printf("NewRequest: %v", err)
 		return
@@ -44,15 +51,14 @@ func packet(url *url.URL, addr *net.UDPAddr, b []byte, n int) {
 	request.Header.Set("Authorization", "Token "+opts.Influx_Token)
 
 	if opts.Noop {
-		log.Printf("NOOP %s", url)
+		log.Printf("NOOP %s", target.String())
 		return
 	}
 	if opts.Verbose {
-		log.Printf("POST %s", url)
+		log.Printf("POST %s", target.String())
 	}
 
-	client := &http.Client{}
-	resp, err := client.Do(request)
+	resp, err := httpClient.Do(request)
 	if err != nil {
 		log.Printf("Posting to %s: %v", opts.Influx_URL, err)
 		return
@@ -72,7 +78,11 @@ func main() {
 		config_dir = "/config"
 	}
 	log.Printf("Config Dir: %s", config_dir)
-	opts = LoadConfig(config_dir, "tempest_influx")
+	var err error
+	opts, err = LoadConfig(config_dir, "tempest_influx", os.Args[1:])
+	if err != nil {
+		log.Fatalf("Loading configuration: %v", err)
+	}
 	if opts.Debug {
 		log.Printf("Config %+v", opts)
 	}
@@ -85,23 +95,25 @@ func main() {
 	sourceConn, err := net.ListenUDP("udp", sourceAddr)
 	if err != nil {
 		log.Fatalf("Could not listen on address: %s: %s", opts.Listen_Address, err)
-		return
 	}
 
 	defer sourceConn.Close()
 
-	url, err := url.Parse(opts.Influx_URL)
+	influxURL, err := url.Parse(opts.Influx_URL)
+	if err != nil {
+		log.Fatalf("Invalid InfluxDB URL %q: %v", opts.Influx_URL, err)
+	}
 
-	// Set query artuments
-	query := url.Query()
+	// Set query arguments
+	query := influxURL.Query()
 	query.Set("precision", "s")
-	url.RawQuery = query.Encode()
+	influxURL.RawQuery = query.Encode()
 
 	log.Printf("Starting tempest_influx, Verbose %v Debug %v Listen_Address %v, Influx %v Bucket %s Rapid_Wind %v Rapid_Wind_Bucket %v",
 		opts.Verbose,
 		opts.Debug,
 		opts.Listen_Address,
-		url.String(),
+		influxURL.String(),
 		opts.Influx_Bucket,
 		opts.Rapid_Wind,
 		opts.Influx_Bucket_Rapid_Wind)
@@ -111,7 +123,9 @@ func main() {
 		b := make([]byte, opts.Buffer)
 		n, addr, err := sourceConn.ReadFromUDP(b)
 		if err != nil {
-			log.Printf("Could not receive a packet from %s: %s", addr, err)
+			log.Printf("Could not receive a packet: %s", err)
+			// Don't spin if the error persists
+			time.Sleep(time.Second)
 			continue
 		}
 
@@ -119,6 +133,6 @@ func main() {
 			log.Printf("\nRECV %v %d bytes: %s", addr, n, string(b[:n]))
 		}
 
-		go packet(url, addr, b, n)
+		go packet(influxURL, addr, b, n)
 	}
 }
