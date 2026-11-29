@@ -13,9 +13,18 @@ on:
   workflow_dispatch:
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Vet, check formatting, and run the unit tests
+        run: make test
+
   # Pushes to Renovate's branches don't publish a branch image; the
   # pull request run still builds the image without pushing it.
   build:
+    needs: test
     if: >-
       !(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/renovate/'))
     uses: jchonig/workflows/.github/workflows/docker-build.yml@main

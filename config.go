@@ -1,10 +1,10 @@
 package main
 
 import (
-	"github.com/spf13/viper"
-	"log"
+	"errors"
 
 	flag "github.com/spf13/pflag"
+	"github.com/spf13/viper"
 )
 
 type Config struct {
@@ -21,46 +21,56 @@ type Config struct {
 	Rapid_Wind               bool `mapstructure:"RAPID_WIND"`
 }
 
-func LoadConfig(path string, name string) (config *Config) {
-	config_file := name + ".yml"
+// LoadConfig reads <path>/<name>.yml, then environment variables
+// prefixed with <name>, then the command line flags in args, each
+// overriding the one before.
+func LoadConfig(path string, name string, args []string) (*Config, error) {
+	v := viper.New()
+	v.SetDefault("Listen_Address", ":50222")
+	v.SetDefault("Influx_URL", "https://localhost:8086/api/v2/write")
+	v.SetDefault("Buffer", 10240)
 
-	viper.SetDefault("Listen_Address", ":50222")
-	viper.SetDefault("Influx_URL", "https://localhost:8086/api/v2/write")
-	viper.SetDefault("Buffer", 10240)
+	flags := flag.NewFlagSet(name, flag.ExitOnError)
+	flags.String("listen_address", "", "Address to listen for UDP Broadcasts")
+	flags.String("influx_url", "", "URL to receive influx metrics")
+	flags.String("influx_token", "", "Authentication token for Influx")
+	flags.String("influx_bucket", "", "InfluxDB bucket name")
+	flags.String("influx_bucket_rapid_wind", "", "InfluxDB bucket name for rapid wind reports")
+	flags.Int("buffer", 0, "Max buffer size for the socket io")
+	flags.BoolP("verbose", "v", false, "Verbose logging")
+	flags.BoolP("debug", "d", false, "Debug logging")
+	flags.BoolP("noop", "n", false, "Don't post to influx")
+	flags.Bool("rapid_wind", false, "Send rapid wind reports")
 
-	flag.String("listen_address", "", "Address to listen for UDP Broadcasts")
-	flag.String("influx_url", "", "URL to receive influx metrics")
-	flag.String("influx_token", "", "Authentication token for Influx")
-	flag.String("influx_bucket", "", "InfluxDB bucket name")
-	flag.String("influx_bucket_rapid_wind", "", "InfluxDB bucket name for rapid wind reports")
-	flag.Int("buffer", 0, "Max buffer size for the socket io")
-	flag.BoolP("verbose", "v", false, "Verbose logging")
-	flag.BoolP("debug", "d", false, "Debug logging")
-	flag.BoolP("noop", "n", false, "Don't post to influx")
-	flag.Bool("rapid_wind", false, "Send rapid wind reports")
+	v.AddConfigPath(path)
+	v.SetConfigName(name + ".yml")
+	v.SetConfigType("yaml")
 
-	viper.AddConfigPath(path)
+	v.SetEnvPrefix(name)
+	v.AutomaticEnv()
 
-	viper.SetConfigName(config_file)
-	viper.SetConfigType("yaml")
-
-	viper.SetEnvPrefix(name)
-	viper.AutomaticEnv()
-
-	flag.Parse()
-	viper.BindPFlags(flag.CommandLine)
-	if viper.GetBool("debug") {
-		viper.Set("verbose", true)
+	if err := flags.Parse(args); err != nil {
+		return nil, err
+	}
+	if err := v.BindPFlags(flags); err != nil {
+		return nil, err
 	}
 
-	err := viper.ReadInConfig()
-	if err != nil {
-		if _, ok := err.(viper.ConfigFileNotFoundError); ok {
-		} else {
-			log.Fatalf("%v", err)
+	if err := v.ReadInConfig(); err != nil {
+		var notFound viper.ConfigFileNotFoundError
+		if !errors.As(err, &notFound) {
+			return nil, err
 		}
 	}
-	err = viper.Unmarshal(&config)
 
-	return config
+	// After the config file is read, so debug set there counts too
+	if v.GetBool("debug") {
+		v.Set("verbose", true)
+	}
+
+	var config Config
+	if err := v.Unmarshal(&config); err != nil {
+		return nil, err
+	}
+	return &config, nil
 }

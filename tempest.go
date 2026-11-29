@@ -13,155 +13,141 @@ import (
 
 var PrecipitationType []string = []string{"none", "rain", "hail", "rain+hail"}
 
+// Observation values are pointers because the hub sends null for a
+// reading it doesn't have.
 type Report struct {
 	StationSerial string       `json:"serial_number,omitempty"`
 	ReportType    string       `json:"type"`
 	HubSerial     string       `json:"hub_sn,omitempty"`
-	Obs           [1][]float64 `json:"obs,omitempty"`
-	Ob            [3]float64   `json:"ob,omitempty"`
-	FirmwareRevision int
-	Uptime       int       `json:"uptime,omitempty"`
-	Timestamp    int       `json:"timestamp,omitempty"`
-	ResetFlags   string    `json:"reset_flags,omitempty"`
-	Seq          int       `json:"seq,omitempty"`
-	Fs           []float64 `json:"fs,omitempty"`
-	Radio_Stats  []float64 `json:"radio_stats,omitempty"`
-	Mqtt_Stats   []float64 `json:"mqtt_stats,omitempty"`
-	Voltage      float64   `json:"voltage,omitempty"`
-	RSSI         float64   `json:"rssi,omitempty"`
-	HubRSSI      float64   `json:"hub_rssi,omitempty"`
-	SensorStatus int       `json:"sensor_status,omitempty"`
-	Debug        int       `json:"debug,omitempty"`
+	Obs           [][]*float64 `json:"obs,omitempty"`
+	Ob            []*float64   `json:"ob,omitempty"`
+	Uptime        int          `json:"uptime,omitempty"`
+	Timestamp     int          `json:"timestamp,omitempty"`
+	ResetFlags    string       `json:"reset_flags,omitempty"`
+	Seq           int          `json:"seq,omitempty"`
+	Fs            []float64    `json:"fs,omitempty"`
+	Radio_Stats   []float64    `json:"radio_stats,omitempty"`
+	Mqtt_Stats    []float64    `json:"mqtt_stats,omitempty"`
+	Voltage       float64      `json:"voltage,omitempty"`
+	RSSI          float64      `json:"rssi,omitempty"`
+	HubRSSI       float64      `json:"hub_rssi,omitempty"`
+	SensorStatus  int          `json:"sensor_status,omitempty"`
+	Debug         int          `json:"debug,omitempty"`
 }
 
-func tempest_obs_st(report Report, m *InfluxData) {
-	type Obs struct {
-		Timestamp                 int64   // seconds
-		WindLull                  float64 // m/s
-		WindAvg                   float64 // m/s
-		WindGust                  float64 // m/s
-		WindDirection             int     // Degrees
-		WindSampleInterval        int     // seconds
-		StationPressure           float64 // MB
-		AirTemperature            float64 // C
-		RelativeHumidity          float64 // %
-		Illuminance               int     // Lux
-		UV                        float64 // Index
-		SolarRadiation            int     // W/m*2
-		PrecipitationAccumulation float64 // mm
-		PrecipitationType         int     //
-		StrikeAvgDistance         int     // km
-		StrikeCount               int     // count
-		Battery                   float64 // Voltags
-		Interval                  int     // Minutes
-	}
-	var obs Obs
+// An observation value to send to InfluxDB: its index in the report,
+// the field name, and whether it is sent rounded to an integer.
+type obsField struct {
+	index   int
+	name    string
+	integer bool
+}
 
-	for i := 0; i < 19; i++ {
-		switch i {
-		case 0:
-			obs.Timestamp = int64(report.Obs[0][i])
-		case 1:
-			obs.WindLull = report.Obs[0][i]
-		case 2:
-			obs.WindAvg = report.Obs[0][i]
-		case 3:
-			obs.WindGust = report.Obs[0][i]
-		case 4:
-			obs.WindDirection = int(math.Round(report.Obs[0][i]))
-		case 5:
-			obs.WindSampleInterval = int(math.Round(report.Obs[0][i]))
-		case 6:
-			obs.StationPressure = report.Obs[0][i]
-		case 7:
-			obs.AirTemperature = report.Obs[0][i]
-		case 8:
-			obs.RelativeHumidity = report.Obs[0][i]
-		case 9:
-			obs.Illuminance = int(math.Round(report.Obs[0][i]))
-		case 10:
-			obs.UV = report.Obs[0][i]
-		case 11:
-			obs.SolarRadiation = int(math.Round(report.Obs[0][i]))
-		case 12:
-			obs.PrecipitationAccumulation = report.Obs[0][i]
-		case 13:
-			obs.PrecipitationType = int(math.Round(report.Obs[0][i]))
-		case 14:
-			obs.StrikeAvgDistance = int(math.Round(report.Obs[0][i]))
-		case 15:
-			obs.StrikeCount = int(math.Round(report.Obs[0][i]))
-		case 16:
-			obs.Battery = report.Obs[0][i]
-		case 17:
-			obs.Interval = int(math.Round(report.Obs[0][i]))
+// obs_st layout from the WeatherFlow UDP API v171. Wind sample
+// interval (5) and report interval (17) aren't sent.
+const (
+	obsStTimestamp   = 0
+	obsStTemperature = 7
+	obsStHumidity    = 8
+	obsStLength      = 18
+)
+
+var obsStFields = []obsField{
+	{1, "wind_lull", false},          // m/s
+	{2, "wind_avg", false},           // m/s
+	{3, "wind_gust", false},          // m/s
+	{4, "wind_direction", true},      // degrees
+	{6, "p", false},                  // station pressure, MB
+	{7, "temp", false},               // air temperature, C
+	{9, "illuminance", true},         // lux
+	{10, "uv", false},                // index
+	{11, "solar_radiation", true},    // W/m^2
+	{12, "precipitation", false},     // mm over the previous minute
+	{13, "precipitation_type", true}, // 0 none, 1 rain, 2 hail, 3 both
+	{14, "strike_distance", true},    // km
+	{15, "strike_count", true},       // count
+	{16, "battery", false},           // volts
+}
+
+// rapid_wind layout: timestamp, wind speed (m/s), direction (degrees)
+var rapidWindFields = []obsField{
+	{1, "rapid_wind_speed", false},
+	{2, "rapid_wind_direction", true},
+}
+
+func formatValue(v float64, integer bool) string {
+	if integer {
+		return fmt.Sprintf("%d", int64(math.Round(v)))
+	}
+	return fmt.Sprintf("%.2f", v)
+}
+
+// setFields fills m from the values of one observation, skipping null
+// values. The observation must have a timestamp.
+func setFields(m *InfluxData, values []*float64, fields []obsField) error {
+	if values[0] == nil {
+		return fmt.Errorf("observation has no timestamp")
+	}
+	m.Timestamp = int64(*values[0])
+	for _, f := range fields {
+		if v := values[f.index]; v != nil {
+			m.Fields[f.name] = formatValue(*v, f.integer)
 		}
 	}
-	if opts.Debug {
-		log.Printf("OBS_ST %+v %+v", report, obs)
+	return nil
+}
+
+func tempest_obs_st(report Report, m *InfluxData) error {
+	if len(report.Obs) == 0 || len(report.Obs[0]) < obsStLength {
+		return fmt.Errorf("obs_st has %d observations, the first with %d values; want %d",
+			len(report.Obs), len(firstOrNil(report.Obs)), obsStLength)
+	}
+	obs := report.Obs[0]
+	if err := setFields(m, obs, obsStFields); err != nil {
+		return fmt.Errorf("obs_st: %w", err)
 	}
 
 	// Calculate Dew Point from RH and Temp
-	dp, err := dewpoint.Calculate(obs.AirTemperature, obs.RelativeHumidity)
-	if err != nil {
-		log.Printf("dewpoint.Calculate(%f, %f): %v", obs.AirTemperature, obs.RelativeHumidity, err)
-	}
-
-	m.Timestamp = obs.Timestamp
-	// Set fields and sort into alphabetical order to keep InfluxDB happy
-	m.Fields = map[string]string{
-		"battery":            fmt.Sprintf("%.2f", obs.Battery),
-		"dew_point":          fmt.Sprintf("%.2f", dp),
-		"illuminance":        fmt.Sprintf("%d", obs.Illuminance),
-		"p":                  fmt.Sprintf("%.2f", obs.StationPressure),
-		"precipitation":      fmt.Sprintf("%.2f", obs.PrecipitationAccumulation),
-		"precipitation_type": fmt.Sprintf("%d", obs.PrecipitationType),
-		"solar_radiation":    fmt.Sprintf("%d", obs.SolarRadiation),
-		"strike_count":       fmt.Sprintf("%d", obs.StrikeCount),
-		"strike_distance":    fmt.Sprintf("%d", obs.StrikeAvgDistance),
-		"temp":               fmt.Sprintf("%.2f", obs.AirTemperature),
-		"uv":                 fmt.Sprintf("%.2f", obs.UV),
-		"wind_avg":           fmt.Sprintf("%.2f", obs.WindAvg),
-		"wind_direction":     fmt.Sprintf("%d", obs.WindDirection),
-		"wind_gust":          fmt.Sprintf("%.2f", obs.WindGust),
-		"wind_lull":          fmt.Sprintf("%.2f", obs.WindLull),
-	}
-}
-
-func tempest_rapid_wind(report Report, m *InfluxData) {
-	type RapidWind struct {
-		Timestamp     int64   // seconds
-		WindSpeed     float64 // m/s
-		WindDirection int     // degrees
-
-	}
-	var rapid_wind RapidWind
-
-	for i := 0; i < 3; i++ {
-		switch i {
-		case 0:
-			rapid_wind.Timestamp = int64(report.Ob[i])
-		case 1:
-			rapid_wind.WindSpeed = report.Ob[i]
-		case 2:
-			rapid_wind.WindDirection = int(math.Round(report.Ob[i]))
+	temp, rh := obs[obsStTemperature], obs[obsStHumidity]
+	if temp != nil && rh != nil {
+		dp, err := dewpoint.Calculate(*temp, *rh)
+		if err != nil {
+			log.Printf("dewpoint.Calculate(%f, %f): %v", *temp, *rh, err)
+		} else {
+			m.Fields["dew_point"] = formatValue(dp, false)
 		}
 	}
 	if opts.Debug {
-		log.Printf("RAPID_WIND %+v %+v", report, rapid_wind)
+		log.Printf("OBS_ST %+v %+v", report, m.Fields)
 	}
-
-	m.Timestamp = rapid_wind.Timestamp
-	m.Fields = map[string]string{
-		"rapid_wind_speed":     fmt.Sprintf("%.2f", rapid_wind.WindSpeed),
-		"rapid_wind_direction": fmt.Sprintf("%d", rapid_wind.WindDirection),
-	}
+	return nil
 }
 
+func tempest_rapid_wind(report Report, m *InfluxData) error {
+	if len(report.Ob) < 3 {
+		return fmt.Errorf("rapid_wind has %d values; want 3", len(report.Ob))
+	}
+	if err := setFields(m, report.Ob, rapidWindFields); err != nil {
+		return fmt.Errorf("rapid_wind: %w", err)
+	}
+	if opts.Debug {
+		log.Printf("RAPID_WIND %+v %+v", report, m.Fields)
+	}
+	return nil
+}
+
+func firstOrNil(obs [][]*float64) []*float64 {
+	if len(obs) == 0 {
+		return nil
+	}
+	return obs[0]
+}
+
+// tempest converts a UDP broadcast to an InfluxDB data point. Message
+// types that aren't forwarded return a data point with no timestamp.
 func tempest(addr *net.UDPAddr, b []byte, n int) (m *InfluxData, err error) {
 	var report Report
 	decoder := json.NewDecoder(bytes.NewReader(b[:n]))
-	//		decoder.DisallowUnknownFields()
 	err = decoder.Decode(&report)
 	if err != nil {
 		err = fmt.Errorf("ERROR Could not Unmarshal %d bytes from %v: %v: %v", n, addr, err, string(b[:n]))
@@ -175,23 +161,22 @@ func tempest(addr *net.UDPAddr, b []byte, n int) (m *InfluxData, err error) {
 	switch report.ReportType {
 	case "obs_st":
 		m.Name = "weather"
-		tempest_obs_st(report, m)
+		err = tempest_obs_st(report, m)
 		m.Tags["station"] = report.StationSerial
 	case "rapid_wind":
 		if !opts.Rapid_Wind {
 			return
 		}
 		m.Name = "weather"
-		tempest_rapid_wind(report, m)
+		err = tempest_rapid_wind(report, m)
 		m.Tags["station"] = report.StationSerial
 		if opts.Influx_Bucket_Rapid_Wind != "" {
 			m.Bucket = opts.Influx_Bucket_Rapid_Wind
 		}
-
-	case "hub_status", "evt_precip", "evt_strike":
-		return
-	default:
-		return
+	}
+	if err != nil {
+		err = fmt.Errorf("ERROR from %v: %v: %s", addr, err, string(b[:n]))
+		m = nil
 	}
 
 	return
