@@ -21,8 +21,8 @@ unless some type of proxy is used.
 
 ## Tempest WX Broadcast Formats
 
-The format of the UDP broadcasts are documented
-[here](https://weatherflow.github.io/Tempest/api/udp.html).
+The format of the UDP broadcasts is described in the
+[WeatherFlow UDP API documentation](https://weatherflow.github.io/Tempest/api/udp.html).
 
 The reports of interest are the `obs_st` message which has full
 weather data and the `rapid_wind` has instantaneous Wind data.
@@ -32,35 +32,63 @@ The later is generated every few seconds and the former once a minute.
 
 There are three ways to pass configuration information:
 
-  1. A optional YAML configuration file may be provided in /config/tempest_influx.yml* which is read at startup.
-  2. Environement variables as described in the table below.  These override configuration file data.
-  3. Command line flags, also described in the table below.  These override configuration file adata and environment variables.
+1. An optional YAML configuration file in `/config/tempest_influx.yml`,
+   which is read at startup.
+2. Environment variables, named `TEMPEST_INFLUX_` followed by the
+   upper-cased config key (for example, `influx_url` becomes
+   `TEMPEST_INFLUX_INFLUX_URL`). These override the configuration file.
+3. Command line flags, as listed in the table below. These override the
+   configuration file and environment variables.
 
-| Value                              | Config File              | Environment                             | Flag                       | Default                             |
-|------------------------------------|--------------------------|-----------------------------------------|----------------------------|-------------------------------------|
-| Read buffer size                   | buffer                   | TEMPEST_INFLUX_BUFFER                   | --buffer                   | 10240                               |
-| Listen Address                     | listen_address           | TEMPEST_INFLUX_LISTEN_ADDRESS           | --listen_address           | :50222                              |
-| InfluxDB write URL                 | influx_url               | TEMPEST_INFLUX_INFLUX_URL               | --influx_url               | https://localhost:8086/api/v2/write |
-| Influx authentication token        | influx_token             | TEMPEST_INFLUX_INFLUX_TOKEN             | --influx_token             |                                     |
-| Influx bucket                      | influx_bucket            | TEMPEST_INFLUX_INFLUX_BUCKET            | --influx_bucket            |                                     |
-| Influx bucket for rapid wind       | influx_bucket_rapid_wind | TEMPEST_INFLUX_INFLUX_BUCKET_RAPID_WIND | --influx_bucket_rapid_wind |                                     |
-| Verbose logging                    | verbose                  | TEMPEST_INFLUX_VERBOSE                  | -v, --verbose              | False (True if Debug set)           |
-| Debug logging                      | debug                    | TEMPEST_INFLUX_DEBUG                    | -d, --debug                | False                               |
-| Do not send packets                | noop                     | TEMPEST_INFLUX_NOOP                     | -n, --noop                 | False                               |
-| Send rapid wind reports (every 3s) | rapid_wind               | TEMPEST_RAPID_WIND                      | -rapid_wind                | False                               |
+| Config key                 | Flag                         | Default        |
+| -------------------------- | ---------------------------- | -------------- |
+| `buffer`                   | `--buffer`                   | `10240`        |
+| `listen_address`           | `--listen_address`           | `:50222`       |
+| `influx_url`               | `--influx_url`               | See below      |
+| `influx_token`             | `--influx_token`             |                |
+| `influx_bucket`            | `--influx_bucket`            |                |
+| `influx_bucket_rapid_wind` | `--influx_bucket_rapid_wind` |                |
+| `verbose`                  | `-v`, `--verbose`            | `false`        |
+| `debug`                    | `-d`, `--debug`              | `false`        |
+| `noop`                     | `-n`, `--noop`               | `false`        |
+| `rapid_wind`               | `--rapid_wind`               | `false`        |
 
-Notes:
-
-   + *influx_token* is required by *InfluxDB* or *Telegraf* to authenticate requests.
-   + *influx_bucket* is not required if configured on the receiving end.
+- `buffer`: read buffer size.
+- `listen_address`: address to listen on for UDP broadcasts.
+- `influx_url`: InfluxDB write URL; defaults to
+  `https://localhost:8086/api/v2/write`.
+- `influx_token`: required by *InfluxDB* or *Telegraf* to authenticate
+  requests.
+- `influx_bucket`: not required if configured on the receiving end.
+- `influx_bucket_rapid_wind`: bucket for rapid wind reports.
+- `verbose`: verbose logging; enabled when `debug` is set.
+- `debug`: debug logging.
+- `noop`: do not send packets.
+- `rapid_wind`: send rapid wind reports (every 3s).
 
 ## TODO
 
- + [ ] Hack around firmware_version being and int and string in
-       different packets
- + [ ] Optionally send `device_status` and `hub_status` data
-   + [ ] Allow specification of a bucket
-   + [ ] Structure config?
+- [ ] Hack around firmware_version being and int and string in
+  different packets
+- [ ] Optionally send `device_status` and `hub_status` data
+  - [ ] Allow specification of a bucket
+  - [ ] Structure config?
+
+## Updates and security
+
+- [Renovate](https://docs.renovatebot.com) opens pull requests for new
+  `golang:alpine` images (pinned by digest, so each rebuild of it is a
+  pull request), Go module updates and GitHub Actions versions. CI
+  builds those pull requests but doesn't publish an image for
+  Renovate's branches.
+- There is no scheduled build. The image is `FROM scratch`, so it only
+  changes when the Go toolchain, the Go modules or the code change, and
+  each of those arrives as a commit. Run the Build and Push workflow by
+  hand to rebuild anyway.
+- A daily scan runs [Trivy](https://trivy.dev) on the published image,
+  which covers the Go binary's modules and standard library version,
+  and reports fixable HIGH and CRITICAL vulnerabilities in the
+  repository's Security tab. The scan fails while any are found.
 
 ## Examples
 
@@ -88,7 +116,7 @@ services:
 The output is designed to be passed to Telegraf for forwarding to
 InfluxDB via the influxdb_v2_listener, for example:
 
-```
+```toml
 [[inputs.influxdb_v2_listener]]
   service_address = ":8086"
   tls_cert = "/etc/telegraf/keys/cert.pem"
@@ -98,4 +126,5 @@ InfluxDB via the influxdb_v2_listener, for example:
 
 ## Credits
 
-Core UDP packet processing code based on code in [udpproxy](https://github.com/Akagi201/udpproxy)
+Core UDP packet processing code based on code in
+[udpproxy](https://github.com/Akagi201/udpproxy).
